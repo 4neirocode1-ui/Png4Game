@@ -32,6 +32,7 @@ from process_opencv import process
 import enhance
 import rename
 import analyze
+import sync_to_game
 
 THUMB = 100          # сторона миниатюры, px
 COLS = 5             # миниатюр в ряду
@@ -202,6 +203,8 @@ class IconWorkshop:
                    command=self.do_sharpen).pack(side="left", padx=3)
         ttk.Button(bar, text="Назвать",
                    command=self.do_name).pack(side="left", padx=3)
+        ttk.Button(bar, text="Экспорт в игру",
+                   command=self.do_export_game).pack(side="left", padx=3)
         ttk.Button(bar, text="Анализ исходника",
                    command=self.do_analyze_source).pack(side="left", padx=3)
         ttk.Button(bar, text="Открыть папку",
@@ -701,6 +704,125 @@ class IconWorkshop:
         if done:
             self.stage_var.set("named")
             self.render()
+
+    def do_export_game(self):
+        """Умный экспорт иконок выбранного листа (или всех) в проект Game и каталог."""
+        sheets = (list(self.sheet_paths) if self.all_var.get()
+                  else ([self.selected_sheet()] if self.selected_sheet() else []))
+        if not sheets:
+            self.status.set("Выбери лист слева (или включи «все листы»).")
+            return
+
+        game_dir = sync_to_game.get_game_dir()
+        if not game_dir.exists():
+            messagebox.showerror(
+                "Ошибка пути к игре",
+                f"Папка игры не найдена:\n{game_dir}\n\n"
+                f"Проверьте настройки в settings.json ('project_game_dir')."
+            )
+            return
+
+        whitelist = sync_to_game.get_game_whitelist(game_dir)
+
+        # Собираем кандидатов со всех запрошенных листов
+        candidates = {}
+        no_named = []
+        for s in sheets:
+            named_dir = work_dir_for(s) / "named"
+            cand = sync_to_game.scan_candidates(named_dir)
+            if not cand:
+                no_named.append(s.name)
+            else:
+                candidates.update(cand)
+
+        if not candidates:
+            msg = "Нет названных иконок для экспорта.\n"
+            if no_named:
+                msg += f"На листах не выполнено именование:\n- " + "\n- ".join(no_named)
+            msg += "\n\nСначала привяжите шаблон и нажмите «Назвать»."
+            messagebox.showwarning("Нечего экспортировать", msg)
+            return
+
+        # Запускаем аудит шлюза качества
+        audit = sync_to_game.audit_sync(candidates, game_dir, whitelist)
+
+        ident_count = len(audit["identical"])
+        conf_count = len(audit["conflicts"])
+        unk_count = len(audit["unknown"])
+        new_count = len(audit["new_valid"])
+
+        # Формируем сводку для пользователя
+        summary_lines = [
+            f"Аудит кандидатов на экспорт (найдено: {len(candidates)} шт.):",
+            f"• Уже в игре (идентичны): {ident_count} шт. (пропускаются)",
+        ]
+
+        if unk_count > 0:
+            summary_lines.append(f"\n⚠ Неизвестные имена (нет в коде игры): {unk_count} шт.")
+            for slug, p in audit["unknown"][:5]:
+                summary_lines.append(f"   - {p.name}")
+            if unk_count > 5:
+                summary_lines.append(f"   ... и ещё {unk_count - 5} шт.")
+            summary_lines.append("   (Эти файлы не будут перенесены)")
+
+        if conf_count > 0:
+            summary_lines.append(f"\n⚠ Конфликт версий (разный размер арта): {conf_count} шт.")
+            for slug, _, _, src_s, g_s, lbl in audit["conflicts"][:5]:
+                summary_lines.append(f"   - {slug}.webp ({lbl}): {src_s} б vs {g_s} б")
+            if conf_count > 5:
+                summary_lines.append(f"   ... и ещё {conf_count - 5} шт.")
+
+        if new_count > 0:
+            summary_lines.append(f"\n✨ Новые иконки для игры: {new_count} шт.")
+            for slug, _, lbl in audit["new_valid"][:5]:
+                summary_lines.append(f"   + {slug}.webp | {lbl}")
+            if new_count > 5:
+                summary_lines.append(f"   ... и ещё {new_count - 5} шт.")
+
+        # Если нечего переносить (нет ни новых, ни конфликтов)
+        if new_count == 0 and conf_count == 0:
+            msg = "\n".join(summary_lines)
+            msg += "\n\nВсе иконки уже актуальны в игре. Действий не требуется."
+            messagebox.showinfo("Синхронизация с игрой", msg)
+            self.status.set(f"Экспорт: все {ident_count} иконок уже актуальны в игре.")
+            return
+
+        # Спрашиваем про конфликты, если они есть
+        overwrite_conflicts = False
+        if conf_count > 0:
+            conf_msg = "\n".join(summary_lines) + f"\n\nПерезаписать {conf_count} конфликтующих иконок из листа в игру?"
+            overwrite_conflicts = messagebox.askyesno("Конфликт версий арта", conf_msg)
+
+        total_to_copy = new_count + (conf_count if overwrite_conflicts else 0)
+        if total_to_copy == 0:
+            self.status.set("Экспорт отменён (конфликты не подтверждены).")
+            return
+
+        # Подтверждение экспорта
+        confirm_msg = f"Перенести {total_to_copy} иконок в проект Game и каталог output/_catalog/?\n\n"
+        if new_count > 0:
+            confirm_msg += f"• Новых иконок: {new_count}\n"
+        if overwrite_conflicts:
+            confirm_msg += f"• Перезапись конфликтов: {conf_count}\n"
+        if unk_count > 0:
+            confirm_msg += f"• Пропущено неизвестных: {unk_count}\n"
+
+        if not messagebox.askyesno("Подтверждение экспорта в Game", confirm_msg):
+            self.status.set("Экспорт отменён пользователем.")
+            return
+
+        # Выполняем экспорт
+        copied = sync_to_game.execute_sync(
+            audit, game_dir, copy_to_catalog=True, overwrite_conflicts=overwrite_conflicts
+        )
+        self.status.set(f"✅ В игру и каталог успешно перенесено: {copied} иконок!")
+        messagebox.showinfo(
+            "Экспорт завершён",
+            f"Успешно перенесено: {copied} иконок.\n\n"
+            f"Файлы скопированы в:\n"
+            f"1. {game_dir / 'assets' / 'icons'}\n"
+            f"2. {sync_to_game.CATALOG_DIR}"
+        )
 
     # порог площади кляксы (px), выше которого красим в красный (вероятный косяк),
     # ниже — в жёлтый (скорее блик стали — обычно НЕ трогать).

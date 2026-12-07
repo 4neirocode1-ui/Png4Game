@@ -89,8 +89,10 @@ def list_named_files(folder):
     if not folder.exists():
         return []
     by_stem = {}
-    for p in sorted(folder.glob("*.png")) + sorted(folder.glob("*.webp")):
-        by_stem.setdefault(p.stem, p)
+    for p in sorted(folder.rglob("*.png")) + sorted(folder.rglob("*.webp")):
+        if p.is_file():
+            rel = str(p.relative_to(folder).with_suffix(""))
+            by_stem.setdefault(rel, p)
     return [by_stem[s] for s in sorted(by_stem)]
 
 
@@ -156,7 +158,9 @@ def apply_names(src_dir, dst_dir, names):
     groups = _icons_by_index(src_dir)
     for name, (_idx, paths) in zip(names, groups.items()):
         for p in paths:
-            shutil.copy2(p, dst_dir / (name + p.suffix))
+            target = dst_dir / (name + p.suffix)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, target)
     return True, f"Готово: {len(names)} иконок названо → {dst_dir}"
 
 
@@ -183,7 +187,9 @@ def apply_mapping(src_dir, dst_dir, mapping):
         if not files:
             continue
         for p in files:
-            shutil.copy2(p, dst_dir / (name + p.suffix))
+            target = dst_dir / (name + p.suffix)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, target)
         written += 1
     return True, f"Готово: {written} иконок названо → {dst_dir}"
 

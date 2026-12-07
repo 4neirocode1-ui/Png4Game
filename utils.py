@@ -220,6 +220,62 @@ def _select_valid_ids(num, stats, min_size, min_area, max_aspect,
     return valid
 
 
+def sort_icons_reading_order(groups):
+    """
+    Сортирует иконки в естественном порядке чтения: сверху вниз, слева направо.
+
+    Прежний наивный шаг `b[1] // 90` ломал порядок (баг D-4): иконки одной строки
+    с разным верхним краем или на листах крупного разрешения попадали в разные
+    корзины //90, из-за чего иконки внутри строки менялись местами (инверсии X).
+
+    Алгоритм адаптивной кластеризации строк:
+    1. Исходно сортируем элементы по вертикальному центру (cy = y + h / 2).
+    2. Группируем в строки: элемент относится к текущей строке, если его вертикальный
+       центр близок к центру строки (в пределах 45% медианной высоты) ИЛИ если
+       его вертикальное перекрытие со строкой >= 35% высоты.
+    3. Каждую строку сортируем строго слева направо (по x).
+    4. Строки объединяем сверху вниз.
+    """
+    if len(groups) <= 1:
+        return list(groups)
+
+    med_h = float(np.median([g[3] for g in groups]))
+    by_y = sorted(groups, key=lambda g: g[1] + g[3] / 2.0)
+
+    rows = []
+    for g in by_y:
+        x, y, w, h, ids = g
+        cy = y + h / 2.0
+
+        assigned_row = None
+        for row in rows:
+            row_y0 = min(r[1] for r in row)
+            row_y1 = max(r[1] + r[3] for r in row)
+            row_cy = float(np.mean([r[1] + r[3] / 2.0 for r in row]))
+            row_med_h = float(np.median([r[3] for r in row]))
+
+            overlap = max(0, min(y + h, row_y1) - max(y, row_y0))
+            overlap_ratio = overlap / max(1.0, float(min(h, row_med_h)))
+            center_dist = abs(cy - row_cy)
+
+            if overlap_ratio >= 0.35 or center_dist < 0.45 * max(med_h, row_med_h):
+                assigned_row = row
+                break
+
+        if assigned_row is not None:
+            assigned_row.append(g)
+        else:
+            rows.append([g])
+
+    rows.sort(key=lambda row: float(np.mean([r[1] + r[3] / 2.0 for r in row])))
+
+    ordered = []
+    for row in rows:
+        row.sort(key=lambda g: g[0])
+        ordered.extend(row)
+    return ordered
+
+
 def find_icons_by_alpha(alpha, min_size=MIN_ICON_SIZE, min_area=MIN_ICON_AREA,
                         max_aspect=MAX_ASPECT_RATIO, merge_radius=MERGE_RADIUS):
     """
@@ -242,7 +298,7 @@ def find_icons_by_alpha(alpha, min_size=MIN_ICON_SIZE, min_area=MIN_ICON_AREA,
 
     valid = _select_valid_ids(num, stats, min_size, min_area, max_aspect)
     groups = _group_by_proximity(labels, stats, valid, merge_radius)
-    groups.sort(key=lambda b: (b[1] // 90, b[0]))
+    groups = sort_icons_reading_order(groups)
     return groups, labels
 
 
@@ -272,9 +328,8 @@ def find_icons(img, min_size=MIN_ICON_SIZE, min_area=MIN_ICON_AREA,
     num, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
 
     valid = _select_valid_ids(num, stats, min_size, min_area, max_aspect)
-    # Построчно, слева направо. Шаг 90px — высота строки иконок на спрайтшите.
     groups = _group_by_proximity(labels, stats, valid, merge_radius)
-    groups.sort(key=lambda b: (b[1] // 90, b[0]))
+    groups = sort_icons_reading_order(groups)
     return groups, labels
 
 

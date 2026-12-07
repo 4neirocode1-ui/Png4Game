@@ -31,6 +31,11 @@ ROOT = Path(__file__).resolve().parent
 CATALOG = ROOT / "User_files" / "Описание.txt"
 OUT_DIR = ROOT / "input" / "_names_templates"
 NAMES_SUFFIX = ".names.txt"
+# Подпапка «готово»: шаблоны, перенесённые сюда вручную, при повторном прогоне НЕ
+# воссоздаются в корне (иначе «возвращаются» и засоряют выбор в окне). Окно их не
+# видит — rename.list_name_templates сканирует только верхний уровень. Чтобы снова
+# сгенерировать «готовый» лист — верни его файл из «Сделано» в корень и запусти скрипт.
+DONE_DIR = OUT_DIR / "Сделано"
 
 # Слуг = (буква-первой [a-z], дальше буквы/цифры/_). Требование «первая буква»
 # отсекает служебные скобки каталога: (7 items) — пробел, (3) — цифра,
@@ -38,9 +43,10 @@ NAMES_SUFFIX = ".names.txt"
 SLUG_RE = re.compile(r"\(([a-z][a-z0-9_]*)\)")
 NUM_RE = re.compile(r"^\d+\.")   # начало строки-предмета: «1.», «12.» …
 # Начало блока-листа. Требуем форму «… — » (с тире-заголовком), чтобы проза вроде
-# «PART 3 status rules apply» НЕ принималась за заголовок. PART [45] несут предметы
-# прямо в себе; PART 1/2/3/6 — контейнеры, в список НЕ включены.
-BLOCK_RE = re.compile(r"^(SHEET \d+|STATUS SHEET \d+|COMBAT SHEET [A-Z]|PART [4-9]) —")
+# «PART 3 status rules apply» НЕ принималась за заголовок. PART [4-9] и двузначные
+# (PART 10+) несут предметы прямо в себе; PART 1/2/3 — контейнеры (без нумерованных
+# слугов) и отбрасываются как пустые, даже если совпали.
+BLOCK_RE = re.compile(r"^(SHEET \d+|STATUS SHEET \d+|COMBAT SHEET [A-Z]|PART (?:[4-9]|\d\d)) —")
 # Линейка ===== между разделами. Закрывает блок ТОЛЬКО если в нём уже собраны
 # имена: ====, идущая сразу ПОД заголовком PART, не должна закрыть пустой блок.
 DIVIDER_RE = re.compile(r"^={6,}$")
@@ -103,20 +109,27 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     used = {}
+    written = 0
+    skipped = 0
     for title, slugs in blocks:
         base = slugify(title)
         # Подстраховка от коллизии имён файлов (на случай похожих заголовков).
         n = used.get(base, 0)
         used[base] = n + 1
         fname = (base if n == 0 else f"{base}-{n + 1}") + NAMES_SUFFIX
+        # Уважаем ручной разбор: шаблон, уже лежащий в «Сделано», НЕ воссоздаём в корне.
+        if (DONE_DIR / fname).exists():
+            skipped += 1
+            print(f"  {fname:<48}  — пропущен (в «Сделано»)")
+            continue
         body = [f"# {title}",
                 f"# {len(slugs)} имён — автоген из Описание.txt (catalog_to_names.py)",
                 ""] + slugs + [""]
         (OUT_DIR / fname).write_text("\n".join(body), encoding="utf-8")
+        written += 1
         print(f"  {fname:<48} {len(slugs):>3} имён")
 
-    total = sum(len(s) for _t, s in blocks)
-    print(f"\nГотово: {len(blocks)} шаблонов, {total} имён → {OUT_DIR}")
+    print(f"\nГотово: {written} шаблонов записано, {skipped} пропущено (в «Сделано») → {OUT_DIR}")
 
 
 if __name__ == "__main__":

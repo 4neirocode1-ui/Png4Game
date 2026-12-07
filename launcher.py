@@ -35,16 +35,28 @@ ALL = "__ALL__"   # маркер «обрабатывать все листы п
 # ---------- настройки (размер, формат) ----------
 
 def load_settings():
+    settings = dict(DEFAULT_SETTINGS)
     if SETTINGS_FILE.exists():
         try:
             data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            size = int(data.get("size", 256))
-            fmt = data.get("format", "webp")
-            if fmt in ("webp", "png", "both") and size >= 16:
-                return {"size": size, "format": fmt}
+            if isinstance(data, dict):
+                settings.update(data)
+                try:
+                    size = int(settings.get("size", 256))
+                    if size < 16:
+                        size = DEFAULT_SETTINGS["size"]
+                except (ValueError, TypeError):
+                    size = DEFAULT_SETTINGS["size"]
+
+                fmt = str(settings.get("format", "webp"))
+                if fmt not in ("webp", "png", "both"):
+                    fmt = DEFAULT_SETTINGS["format"]
+
+                settings["size"] = size
+                settings["format"] = fmt
         except Exception:
             pass
-    return dict(DEFAULT_SETTINGS)
+    return settings
 
 
 def save_settings(s):
@@ -185,21 +197,29 @@ def name_icons(src, work, settings):
     Манифест <лист>.names.txt → раскладывает icon_NNN под этими именами в
     <work>/named/. Нет манифеста — пропускаем (нечем именовать). Предохранитель
     внутри apply_names: число имён ≠ числу иконок → НЕ пишем, печатаем расхождение.
-    Источник — нарезка opencv/ (имена вешаем на саму нарезку)."""
+    Источник — чистый defringed/ (если сделан), иначе сырая нарезка opencv/."""
     from rename import names_path_for, load_names, apply_names
+    from utils import list_icon_files
     npath = names_path_for(src)
     if not npath.exists():
         print(f"Нет манифеста имён «{npath.name}» рядом с листом — пропускаю. "
               f"(Положи .names.txt: по имени в строке, или привяжи шаблон в окне.)")
         return
-    ok, msg = apply_names(work / "opencv", work / "named", load_names(npath))
-    print(("✅ " if ok else "⚠ ") + msg)
+    defr = work / "defringed"
+    src_dir = defr if list_icon_files(defr) else work / "opencv"
+    src_label = "чистый край" if src_dir == defr else "нарезка"
+    ok, msg = apply_names(src_dir, work / "named", load_names(npath))
+    print(("✅ " if ok else "⚠ ") + f"[{src_label}] " + msg)
 
 
 def analyze_result(work):
-    """Анализ результата: отчёт о проблемных местах (ничего не меняет)."""
+    """Анализ результата: отчёт о проблемных местах (ничего не меняет).
+    Берёт defringed/ (если сделан), иначе сырую нарезку opencv/."""
     import analyze
-    analyze.main(work / "opencv")
+    from utils import list_icon_files
+    defr = work / "defringed"
+    src_dir = defr if list_icon_files(defr) else work / "opencv"
+    analyze.main(src_dir)
 
 
 def open_work(work):
@@ -235,6 +255,8 @@ def menu_text(src, settings):
   [6] Настройки (размер, формат)
   [7] Сменить исходник
   [8] Открыть папку с результатом
+  [9] Сверка с игрой (статус покрытия и дефицит арта)
+  [10] Экспорт в игру (умный шлюз переноса арта в Game)
   [0] Выход
 """
 
@@ -280,10 +302,22 @@ def main():
                 os.startfile(OUTPUT_DIR)
             else:
                 open_work(work_dir_for(src))
+        elif choice == "9":
+            import check_icons
+            check_icons.main()
+            input("\nEnter — вернуться в меню...")
+        elif choice == "10":
+            import sync_to_game
+            sheet_named = (work_dir_for(src) / "named") if src != ALL else None
+            if sheet_named and sheet_named.exists() and list(sheet_named.glob("*.webp")):
+                sync_to_game.run_sync_interactive(sheet_named)
+            else:
+                sync_to_game.run_sync_interactive()
+            input("\nEnter — вернуться в меню...")
         elif choice == "0":
             return
         else:
-            print("Не понял. Введи цифру из меню (0–8).")
+            print("Не понял. Введи число из меню (0–10).")
 
 
 if __name__ == "__main__":
